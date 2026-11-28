@@ -12,6 +12,7 @@ import { previewFontCss, previewLineHeight } from './preview-style.js';
 import { createMarkdownRenderer } from './markdown.js';
 import { createImageRefresher } from './image-refresh.js';
 import { continueList } from './list-continue.js';
+import { toggleListMarker } from './list-markers.js';
 import { createMermaidView, mermaidConfig } from './mermaid-view.js';
 import { buildTextIndex, rangeFor } from './preview-search.js';
 import { findMatches, indexAtOrAfter } from './search.js';
@@ -215,6 +216,11 @@ function highlightCode() {
       highlightCode();
       state.anchors = null;
       onPreviewDomChanged();
+    };
+    // 読み込めなかったら、次に表示を描き直すときにやり直す（以前は印が残り、そのウィンドウではずっと色が付かなかった）
+    s.onerror = () => {
+      s.remove();
+      hljsLoading = false;
     };
     document.head.appendChild(s);
   };
@@ -1105,11 +1111,12 @@ els.splitter.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   els.splitter.setPointerCapture(e.pointerId);
   els.splitter.classList.add('dragging');
-  const rect = els.workspace.getBoundingClientRect();
   // 編集側は検索バーが見切れない幅（CSS の --editor-min）より狭くしない
   const editorMin = parseFloat(getComputedStyle(els.workspace).getPropertyValue('--editor-min')) || 0;
-  const minRatio = Math.max(0.2, (editorMin + 3.5) / rect.width);
   const move = (ev) => {
+    // 作業領域の幅は動かすたびに測る（ドラッグ中にウィンドウの大きさが変わっても、指の位置に合わせる）
+    const rect = els.workspace.getBoundingClientRect();
+    const minRatio = Math.max(0.2, (editorMin + 3.5) / rect.width);
     const ratio = Math.min(0.8, Math.max(minRatio, (ev.clientX - rect.left) / rect.width));
     els.workspace.style.setProperty('--split', `${(ratio * 100).toFixed(2)}%`);
   };
@@ -1506,6 +1513,17 @@ function toggleLinePrefix(pattern, makePrefix) {
   editor.replaceRange(lineStart, lineEnd, out, { selectStart: lineStart, selectEnd: lineStart + out.length });
 }
 
+/** 選択行のリストの記号を切り替える（list-markers.js。ほかの種類の記号は付け替え、字下げは残す） */
+function toggleListLines(kind) {
+  const ta = els.textarea;
+  const v = ta.value;
+  const lineStart = v.lastIndexOf('\n', ta.selectionStart - 1) + 1;
+  let lineEnd = v.indexOf('\n', Math.max(ta.selectionEnd - (ta.selectionEnd > ta.selectionStart ? 1 : 0), ta.selectionStart));
+  if (lineEnd < 0) lineEnd = v.length;
+  const out = toggleListMarker(v.slice(lineStart, lineEnd), kind);
+  editor.replaceRange(lineStart, lineEnd, out, { selectStart: lineStart, selectEnd: lineStart + out.length });
+}
+
 function cycleHeading() {
   const ta = els.textarea;
   const v = ta.value;
@@ -1548,9 +1566,9 @@ const TOOLS = {
     const text = `[${sel}](https://)`;
     editor.replaceRange(start, ta.selectionEnd, text, { selectStart: start + sel.length + 3, selectEnd: start + text.length - 1 });
   },
-  ul: () => toggleLinePrefix(/^[ \t]*[-*+][ \t]+(?!\[[ xX]\])/, () => '- '),
-  ol: () => toggleLinePrefix(/^[ \t]*\d+[.)][ \t]+/, (i) => `${i + 1}. `),
-  task: () => toggleLinePrefix(/^[ \t]*[-*+][ \t]+\[[ xX]\][ \t]+/, () => '- [ ] '),
+  ul: () => toggleListLines('ul'),
+  ol: () => toggleListLines('ol'),
+  task: () => toggleListLines('task'),
   quote: () => toggleLinePrefix(/^[ \t]*>[ \t]?/, () => '> '),
   codeblock: () => {
     const ta = els.textarea;

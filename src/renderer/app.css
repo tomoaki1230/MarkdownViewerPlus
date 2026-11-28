@@ -480,6 +480,9 @@ body[data-mode='split'] #workspace {
   flex: 1;
   overflow: auto;
   outline: none;
+  /* 文書の HTML（position: fixed など）を表示の枠の中に閉じ込める。無いと、文書の要素がツールバーや
+     ステータスバーを含むウィンドウ全体を覆い、ツールバーをマウスで押せなくなる（1.2.2） */
+  contain: paint;
 }
 /* プレビューのスクロールバーもエディタと同じ幅・見た目にする（ヒット位置のマークを重ねるため） */
 #preview::-webkit-scrollbar {

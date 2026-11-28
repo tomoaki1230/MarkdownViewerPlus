@@ -155,6 +155,8 @@ function hasFreeSpace(dir, needed) {
  * @param {Buffer} bytes
  * @param {{recoveryDir: string}} options
  */
+let recoverySeq = 0;
+
 export function safeWriteFile(filePath, bytes, { recoveryDir }) {
   const exists = fs.existsSync(filePath);
   if (exists && !isWritable(filePath)) throw new Error('読み取り専用のため保存できません。');
@@ -178,7 +180,8 @@ export function safeWriteFile(filePath, bytes, { recoveryDir }) {
     throw new Error('保存先の空き容量が足りません。');
   }
   fs.mkdirSync(recoveryDir, { recursive: true });
-  const recoveryFile = path.join(recoveryDir, `${Date.now()}-${path.basename(filePath)}`);
+  // 同じ名前のファイルを同じミリ秒に続けて保存しても、控えの名前がぶつからないよう通し番号を付ける
+  const recoveryFile = path.join(recoveryDir, `${Date.now()}-${++recoverySeq}-${path.basename(filePath)}`);
   fs.writeFileSync(recoveryFile, original);
 
   try {

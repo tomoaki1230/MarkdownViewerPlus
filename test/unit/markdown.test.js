@@ -87,6 +87,22 @@ test('ブロックにソース行番号 data-line が付く（スクロール同
   ]);
 });
 
+test('文書中の HTML に書かれた data-line は取り除き、アプリが付けた行番号だけを残す（印を真似ても使えない）', () => {
+  const src = '# 見出し\n\n<div data-line="100000">生の HTML</div>\n\n<p data-mvp-line="0123:5">真似た印</p>\n\n段落 <span data-line="7">内側</span>\n';
+  const html = md.render(src);
+  assert.doesNotMatch(html, /data-mvp-line|100000|"7"/);
+  const d = dom(html);
+  const lines = [...d.querySelectorAll('[data-line]')].map((e) => [e.tagName.toLowerCase(), Number(e.dataset.line)]);
+  assert.deepEqual(lines, [
+    ['h1', 0],
+    ['p', 6],
+  ]);
+  // 大きな段落の小分けの行番号も残る
+  const big = Array.from({ length: 400 }, (_, i) => `行 ${i} の文章です。`).join('\n');
+  const chunks = [...dom(md.render(big)).querySelectorAll('.md-chunk[data-line]')];
+  assert.ok(chunks.length > 0, '小分けの行番号');
+});
+
 test('見出しに GitHub 互換の id が付き、同名は連番になる', () => {
   const d = dom(md.render('# Hello World\n\n## Hello World\n\n### 日本語 見出し'));
   assert.deepEqual(

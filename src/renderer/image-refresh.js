@@ -12,6 +12,15 @@ const RECHECK_MS = 300;
 const SLOW_FACTOR = 10;
 const MAX_INTERVAL_MS = 30000;
 const SCROLL_DELAY_MS = 150;
+// 1 回の確認で待つ時間の上限（ファイルの状態の問い合わせ・画像の読み込み・展開のそれぞれ）。
+// 応答の無いネットワークの場所などで待ち続けると、確認が止まったままになるため（超えたら次の回にまた調べる）
+export const WAIT_LIMIT_MS = 15000;
+
+/** promise を待つ。ms を過ぎたら fallback で終える */
+function within(promise, ms, fallback) {
+  let timer;
+  return Promise.race([promise, new Promise((resolve) => (timer = setTimeout(() => resolve(fallback), ms)))]).finally(() => clearTimeout(timer));
+}
 
 /** 画像の URL から印を除いたもの（画像を見分ける名前）。ローカルの画像でなければ null */
 export function imageKey(src) {
@@ -73,12 +82,13 @@ export function judgeImage(entry, stat) {
  * @param {() => boolean} opts.isActive 調べてよい状態か（自動再読み込みがオン・表示が見えている など）
  * @param {() => (() => void)} opts.keepPosition 差し替えの前に呼ぶ。返した関数を、高さが変わったときに呼ぶ
  */
-export function createImageRefresher({ root, scroller, stat, isActive, keepPosition }) {
+export function createImageRefresher({ root, scroller, stat, isActive, keepPosition, waitLimitMs = WAIT_LIMIT_MS }) {
   const entries = new Map();
   const stamps = new Map();
   let generation = 0;
   let timer = null;
   let running = false;
+  let stopped = false;
   let scrollTimer = null;
 
   const images = () => [...root.querySelectorAll('img[src]')];
@@ -100,11 +110,15 @@ export function createImageRefresher({ root, scroller, stat, isActive, keepPosit
   }
 
   function load(url) {
-    return new Promise((resolve) => {
-      const probe = new Image();
+    const probe = new Image();
+    const loaded = new Promise((resolve) => {
       probe.onload = () => resolve(true);
       probe.onerror = () => resolve(false);
       probe.src = url;
+    });
+    return within(loaded, waitLimitMs, false).then((ok) => {
+      if (!ok) probe.src = '';
+      return ok;
     });
   }
 
@@ -120,13 +134,13 @@ export function createImageRefresher({ root, scroller, stat, isActive, keepPosit
     const restore = keepPosition();
     for (const [key, s] of good) stamps.set(key, s);
     for (const img of targets) img.src = withStamp(img.src, good.get(imageKey(img.src)));
-    await Promise.allSettled(targets.map((img) => img.decode()));
+    await within(Promise.allSettled(targets.map((img) => img.decode())), waitLimitMs, null);
     if (gen === generation && targets.some((img, i) => img.isConnected && img.getBoundingClientRect().height !== before[i])) restore();
     return results;
   }
 
   async function check() {
-    if (running) return;
+    if (running || stopped) return;
     timer = null;
     let delay = CHECK_INTERVAL_MS;
     if (isActive()) {
@@ -136,8 +150,9 @@ export function createImageRefresher({ root, scroller, stat, isActive, keepPosit
       try {
         const keys = [...nearKeys()];
         if (keys.length > 0) {
-          const stats = await stat(keys);
-          if (gen === generation) {
+          const stats = await within(stat(keys), waitLimitMs, null);
+          // 応答が無ければ、この回はあきらめる（finally で running を戻し、次の回にまた調べる）
+          if (stats && gen === generation) {
             const toSwap = [];
             let recheck = false;
             keys.forEach((key, i) => {
@@ -167,12 +182,12 @@ export function createImageRefresher({ root, scroller, stat, isActive, keepPosit
       delay = Math.min(MAX_INTERVAL_MS, Math.max(delay, (performance.now() - started) * SLOW_FACTOR));
     }
     clearTimeout(timer);
-    timer = setTimeout(check, delay);
+    if (!stopped) timer = setTimeout(check, delay);
   }
 
   /** すぐに調べる（スクロールが止まった・ウィンドウに戻った・モードが変わったとき） */
   function kick() {
-    if (running) return;
+    if (running || stopped) return;
     clearTimeout(timer);
     timer = setTimeout(check, 0);
   }
@@ -185,6 +200,14 @@ export function createImageRefresher({ root, scroller, stat, isActive, keepPosit
 
   return {
     kick,
+    /** 確認をやめる（テスト用） */
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
+      clearTimeout(scrollTimer);
+      timer = null;
+      generation++;
+    },
     /** 表示を作り直した直後に呼ぶ: 覚えている印を付け直し、初めて見る画像の時刻を覚える */
     afterRender() {
       const now = Date.now();

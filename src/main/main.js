@@ -116,6 +116,9 @@ function createWindowContext({ isSpare }) {
 
   win.on('close', (e) => onWindowClose(ctx, e));
   win.on('closed', () => {
+    // 準備（app:ready）を待っている処理を先へ進める。待っている側は、ウィンドウが閉じたことを見て取りやめる
+    // （以前は準備の前に閉じると待ちが終わらず、まとめて開いていた残りのファイルが開かれなかった）
+    ctx.resolveReady();
     // 閉じた後にメニューの作り直し（30ms 間引き）が走ると、破棄済みのウィンドウに触れて例外になるので取り消す
     clearTimeout(ctx.menuTimer);
     ctx.menuTimer = null;
@@ -341,6 +344,11 @@ async function openFile(filePath, targetCtx = null, notices = null) {
   ctx.reserved = true;
   await ctx.ready;
   ctx.reserved = false;
+  // 準備の間にウィンドウが閉じられたら、開くのをやめる
+  if (ctx.win.isDestroyed()) {
+    log(`読み込み先のウィンドウが閉じられたため、開くのをやめた: ${absPath}`);
+    return null;
+  }
   ctx.doc = doc;
   watchDocument(ctx);
   ctx.dirty = false;
@@ -372,6 +380,7 @@ async function openEmptyWindow() {
   }
   const ctx = takeSpare() ?? createWindowContext({ isSpare: false });
   await ctx.ready;
+  if (ctx.win.isDestroyed()) return null;
   ctx.win.webContents.send('doc:empty');
   await showContext(ctx);
   scheduleSpare();
@@ -402,7 +411,9 @@ async function showOpenNotices(notices, total, preferredCtx = null) {
   let ctx =
     (alive(preferredCtx) ? preferredCtx : null) ?? visibleContexts().find((c) => c.win === focused) ?? visibleContexts().at(-1);
   if (!ctx) ctx = await openEmptyWindow();
+  if (!ctx) return;
   await ctx.ready;
+  if (ctx.win.isDestroyed()) return;
   ctx.win.webContents.send('app:notice', { message });
 }
 
@@ -765,11 +776,43 @@ async function askSaveChanges(ctx) {
   });
   if (response === 2) return 'cancel';
   if (response === 0) {
-    const text = await ctx.win.webContents.executeJavaScript('window.__mvpGetText()');
+    const text = await getRendererText(ctx);
+    if (text === null) {
+      // 画面（レンダラー）が応答しないなどで本文を取り出せないときは、知らせて閉じるのをやめる
+      // （以前は何も知らせずに止まり、応答が無いときは以後そのウィンドウを閉じられなくなった）
+      if (!ctx.win.isDestroyed()) {
+        await dialog.showMessageBox(ctx.win, {
+          type: 'error',
+          title: APP_NAME,
+          message: '編集中の内容を取り出せなかったため、保存できませんでした。',
+          detail: 'もう一度閉じて「保存しない」を選ぶと、保存せずに閉じます。',
+          noLink: true,
+        });
+      }
+      return 'cancel';
+    }
     const result = await saveDocument(ctx, text);
     return result.ok ? 'saved' : 'cancel';
   }
   return 'discard';
+}
+
+// 閉じるときに保存する本文をレンダラーから取り出す。取り出せない・応答が無い（GET_TEXT_TIMEOUT_MS）ときは null
+const GET_TEXT_TIMEOUT_MS = 5000;
+async function getRendererText(ctx) {
+  let timer;
+  try {
+    const text = await Promise.race([
+      ctx.win.webContents.executeJavaScript('window.__mvpGetText()'),
+      new Promise((resolve) => (timer = setTimeout(() => resolve(null), GET_TEXT_TIMEOUT_MS))),
+    ]);
+    return typeof text === 'string' ? text : null;
+  } catch (err) {
+    log(`閉じるときに本文を取り出せなかった: ${err?.message ?? err}`);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // 1 つのウィンドウを閉じるとき（Ctrl+W・×・ファイル > 閉じる）
@@ -777,13 +820,18 @@ async function confirmCloseDirty(ctx) {
   if (ctx.confirming) return;
   ctx.confirming = true;
   try {
-    if ((await askSaveChanges(ctx)) === 'cancel') {
+    // 確認の途中で失敗したら（ウィンドウが壊れた等）、閉じずに終了もやめる
+    const answer = await askSaveChanges(ctx).catch((err) => {
+      log(`閉じるときの確認に失敗: ${err?.stack ?? err}`);
+      return 'cancel';
+    });
+    if (answer === 'cancel') {
       // 終了の途中（終了の確認の後に未保存になった等）で止めたときは、終了もやめる
       isQuitting = false;
       return;
     }
     ctx.forceClose = true;
-    ctx.win.close();
+    if (!ctx.win.isDestroyed()) ctx.win.close();
     if (isQuitting) app.quit();
   } finally {
     ctx.confirming = false;
@@ -802,7 +850,11 @@ async function confirmQuit(dirty) {
   try {
     for (const ctx of dirty) {
       if (ctx.win.isDestroyed() || !ctx.dirty) continue;
-      if ((await askSaveChanges(ctx)) === 'cancel') {
+      const answer = await askSaveChanges(ctx).catch((err) => {
+        log(`終了するときの確認に失敗: ${err?.stack ?? err}`);
+        return 'cancel';
+      });
+      if (answer === 'cancel') {
         // 「保存しない」と決めた後でキャンセルされたウィンドウは、未保存のまま残す（閉じるときは改めて確認する）
         for (const c of decided) c.forceClose = false;
         return;

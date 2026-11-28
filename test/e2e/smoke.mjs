@@ -2219,6 +2219,38 @@ try {
     await main.evaluate(`${w}.win.close(), true`);
   });
 
+  await step('1.2.2 の修正: 文書の HTML が画面を覆わない・文書に書いた data-line を使わない・リストのボタンは記号を付け替える', async () => {
+    const f = path.join(work, 'fix122.md');
+    const text = '# 題\n\n<div style="position:fixed;left:0;top:0;width:100vw;height:100vh;z-index:99999;background:rgba(255,0,0,.3)">覆う</div>\n\n<div data-line="100000">生の HTML</div>\n\n段落です。\n\n- [ ] タスク\n- 項目\n';
+    fs.writeFileSync(f, text);
+    await main.evaluate(`globalThis.__mvp.openFile(${JSON.stringify(f)}).then(() => true)`);
+    const w = `globalThis.__mvp.visibleContexts().find((x) => x.doc?.path === ${JSON.stringify(f)})`;
+    const run = (js) => main.evaluate(`${w}.win.webContents.executeJavaScript(${JSON.stringify(`(async () => (${js}))()`)})`);
+    await waitFor(() => run(`!!document.querySelector('#preview').shadowRoot.querySelector('h1')`), { label: '開く' });
+    // 文書の position:fixed の要素は表示の枠の中だけ（ツールバー・ステータスバーはマウスで押せる）
+    const hits = await run(`(() => {
+      const t = document.querySelector('#btn-save').getBoundingClientRect();
+      const s = document.querySelector('#st-path').getBoundingClientRect();
+      return [document.elementFromPoint(t.left + 4, t.top + 4)?.closest('#btn-save')?.id, document.elementFromPoint(s.left + 4, s.top + 4)?.id];
+    })()`);
+    assert.deepEqual(hits, ['btn-save', 'st-path']);
+    // 文書に書いた data-line は使わない（アプリが付けた行番号だけ）
+    const lines = await run(`[...document.querySelector('#preview').shadowRoot.querySelectorAll('[data-line]')].map((e) => Number(e.dataset.line))`);
+    assert.deepEqual(lines, [0, 6, 8]);
+    // リストのボタン: タスクの行で「箇条書き」→ 付け替える（二重にしない）。元に戻すで戻る
+    await run(`(window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', ctrlKey: true })), true)`);
+    const start = text.indexOf('- [ ] タスク');
+    await run(`(() => { const ta = document.querySelector('#ed-input'); ta.focus(); ta.setSelectionRange(${start + 8}, ${start + 8}); return true; })()`);
+    await run(`document.querySelector('[data-tool=ul]').click(), true`);
+    assert.equal(await run(`document.querySelector('#ed-input').value.split('\\n')[8]`), '- タスク');
+    await run(`document.querySelector('[data-tool=ol]').click(), true`);
+    assert.equal(await run(`document.querySelector('#ed-input').value.split('\\n')[8]`), '1. タスク');
+    await run(`document.querySelector('[data-action=undo]').click(), true`);
+    await run(`document.querySelector('[data-action=undo]').click(), true`);
+    assert.equal(await run(`document.querySelector('#ed-input').value`), text, '元に戻す');
+    await main.evaluate(`${w}.win.close(), true`);
+  });
+
   await step('キーボード ショートカットの一覧（F1・ヘルプ メニュー）と、新しいメニュー項目', async () => {
     await fkey('F1');
     const list = await waitFor(() => fq(`document.querySelector('#shortcuts-dialog').open && [...document.querySelectorAll('#shortcuts-dialog kbd')].map((k) => k.textContent)`), { label: '一覧' });

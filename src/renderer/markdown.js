@@ -128,6 +128,9 @@ export function createMarkdownRenderer({ DOMPurify, map = emojiMap }) {
   // アプリが作った脚注の要素の印（起動ごとの乱数。文書からは分からないので、文書中の HTML が脚注の id を名乗れない）
   const ownToken = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
   const own = ` data-mvp-own="${ownToken}"`;
+  // 行番号（data-line）も、変換中は印付きの内部用の属性で出し、サニタイズの後に data-line に戻す。
+  // 文書中の HTML に書かれた data-line は取り除く（スクロール同期・「ここを直す」の行の対応が狂うため）
+  const lineAttr = (n) => ` data-mvp-line="${ownToken}:${n}"`;
 
   const marked = new Marked({ gfm: true, breaks: false });
   marked.use(emojiExtension(map));
@@ -144,7 +147,7 @@ export function createMarkdownRenderer({ DOMPurify, map = emojiMap }) {
         if (!chunks) return `<p>${this.parser.parseInline(token.tokens)}</p>\n`;
         const top = token === topToken;
         const body = chunks
-          .map((c, i) => `<span class="md-chunk"${top && i > 0 ? ` data-line="${topLine + c.line}"` : ''}>${this.parser.parseInline(c.tokens)}</span>`)
+          .map((c, i) => `<span class="md-chunk"${top && i > 0 ? lineAttr(topLine + c.line) : ''}>${this.parser.parseInline(c.tokens)}</span>`)
           .join('');
         return `<p>${body}</p>\n`;
       },
@@ -156,8 +159,17 @@ export function createMarkdownRenderer({ DOMPurify, map = emojiMap }) {
     if (data.attrName === 'id' && data.attrValue.startsWith(FOOTNOTE_ID_PREFIX) && node.getAttribute?.('data-mvp-own') !== ownToken) {
       data.keepAttr = false;
     }
+    // 文書中の HTML に書かれた行番号は使わない（アプリの行番号は data-mvp-line から付け直す）
+    if (data.attrName === 'data-line') data.keepAttr = false;
   });
-  DOMPurify.addHook('afterSanitizeAttributes', (node) => node.removeAttribute?.('data-mvp-own'));
+  DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+    node.removeAttribute?.('data-mvp-own');
+    const line = node.getAttribute?.('data-mvp-line');
+    if (line === null || line === undefined) return;
+    node.removeAttribute('data-mvp-line');
+    // 印が合うもの（アプリが付けたもの）だけを data-line にする
+    if (line.startsWith(`${ownToken}:`)) node.setAttribute('data-line', line.slice(ownToken.length + 1));
+  });
 
   // 相対パスの画像はファイルのあるフォルダ基準で解決する（プレビューは Shadow DOM のため <base> が効かない）
   DOMPurify.addHook('afterSanitizeAttributes', (node) => {
@@ -175,7 +187,7 @@ export function createMarkdownRenderer({ DOMPurify, map = emojiMap }) {
   });
 
   /**
-   * Markdown をサニタイズ前の HTML にする（data-line 付き）
+   * Markdown をサニタイズ前の HTML にする（行番号は印付きの data-mvp-line。render のサニタイズで data-line になる）
    */
   function toHtml(src) {
     slug = createSlugger();
@@ -197,7 +209,7 @@ export function createMarkdownRenderer({ DOMPurify, map = emojiMap }) {
       topLine = line;
       let part = marked.parser(tokenList);
       if (!NO_LINE_TYPES.has(token.type)) {
-        part = part.replace(/^(\s*<[a-zA-Z][a-zA-Z0-9-]*)/, `$1 data-line="${line}"`);
+        part = part.replace(/^(\s*<[a-zA-Z][a-zA-Z0-9-]*)/, `$1${lineAttr(line)}`);
       }
       html += part;
       if (at >= 0) {

@@ -1,7 +1,7 @@
 // 表示の画像の更新のテスト（URL の印・変更の判定）
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { imageKey, judgeImage, withStamp } from '../../src/renderer/image-refresh.js';
+import { createImageRefresher, imageKey, judgeImage, withStamp } from '../../src/renderer/image-refresh.js';
 
 test('imageKey: ローカルの画像だけ。印と # は除き、文書に書かれた ? は残す', () => {
   assert.equal(imageKey('file:///C:/a/b.png'), 'file:///C:/a/b.png');
@@ -55,4 +55,40 @@ test('judgeImage: 読み込めなかった状態は繰り返さず、また変�
   assert.equal(judgeImage(e, st(2000)), 'none');
   assert.equal(judgeImage(e, st(3000)), 'recheck');
   assert.equal(judgeImage(e, st(3000)), 'swap');
+});
+
+test('createImageRefresher: ファイルの状態の問い合わせに応答が無くても、上限の時間で次の確認に進む（止まったままにならない）', async () => {
+  // 見えている画像が 1 つあるだけの最小の表示
+  const img = { src: 'file:///C:/a/b.png', getClientRects: () => [{ top: 0, bottom: 10 }] };
+  const root = { querySelectorAll: () => [img] };
+  const scroller = { getBoundingClientRect: () => ({ top: 0, bottom: 100, height: 100 }), addEventListener() {} };
+  let calls = 0;
+  const refresher = createImageRefresher({
+    root,
+    scroller,
+    // 応答の無い問い合わせ（例: 応答の無いネットワークの場所）
+    stat: () => {
+      calls++;
+      return new Promise(() => {});
+    },
+    isActive: () => true,
+    keepPosition: () => () => {},
+    waitLimitMs: 30,
+  });
+  try {
+    refresher.kick();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(calls, 1);
+    // 待っている間の kick は重ねて調べない
+    refresher.kick();
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(calls, 1);
+    // 上限を過ぎたら、次の kick でまた調べられる
+    await new Promise((r) => setTimeout(r, 60));
+    refresher.kick();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(calls, 2);
+  } finally {
+    refresher.stop();
+  }
 });
